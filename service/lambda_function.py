@@ -83,7 +83,6 @@ def lambda_handler(event, context):
             # Check if body is base64 encoded
             if event.get('isBase64Encoded', False) and isinstance(body, str):
                 # Decode base64
-                import base64
                 body = base64.b64decode(body).decode('utf-8')
                 print(f"DEBUG - Decoded body: {body[:200]}")
             

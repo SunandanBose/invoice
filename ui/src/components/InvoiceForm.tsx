@@ -1,8 +1,15 @@
-import { useState } from "react";
-import { Plus, Trash2, FileText, Calendar, User, Package, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Plus, Trash2, FileText, Calendar, User, Package, Loader2, Pencil, History } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle
+} from "@/components/ui/sheet";
 import { useToast } from "@/hooks/use-toast";
 
 type UnitType = "" | "sqft" | "feet" | "meter";
@@ -16,28 +23,173 @@ interface LineItem {
   days: string;
 }
 
+interface InvoiceDraft {
+  invoiceNumber: string;
+  recipientName: string;
+  recipientAddress: string;
+  recipientGst: string;
+  invoiceDate: string;
+  jobDescription: string;
+  items: LineItem[];
+}
+
+interface SavedInvoice extends InvoiceDraft {
+  id: string;
+  updatedAt: string;
+}
+
+const DRAFT_STORAGE_KEY = "invoice-app-current-draft";
+const ACTIVE_INVOICE_STORAGE_KEY = "invoice-app-active-invoice";
+const HISTORY_STORAGE_KEY = "invoice-app-recent-invoices";
+const MAX_RECENT_INVOICES = 10;
+const createEmptyItem = (): LineItem => ({
+  id: Date.now().toString(),
+  name: "",
+  quantity: "",
+  unit: "",
+  rate: "",
+  days: "1"
+});
+const createEmptyDraft = (): InvoiceDraft => ({
+  invoiceNumber: "",
+  recipientName: "",
+  recipientAddress: "",
+  recipientGst: "",
+  invoiceDate: "",
+  jobDescription: "",
+  items: [createEmptyItem()]
+});
+
+const isDraft = (value: unknown): value is InvoiceDraft => {
+  if (!value || typeof value !== "object") return false;
+
+  const draft = value as Partial<InvoiceDraft>;
+  return (
+    typeof draft.invoiceNumber === "string" &&
+    typeof draft.recipientName === "string" &&
+    typeof draft.recipientAddress === "string" &&
+    typeof draft.recipientGst === "string" &&
+    typeof draft.invoiceDate === "string" &&
+    typeof draft.jobDescription === "string" &&
+    Array.isArray(draft.items) &&
+    draft.items.length > 0 &&
+    draft.items.every((item) =>
+      item &&
+      typeof item === "object" &&
+      typeof item.id === "string" &&
+      typeof item.name === "string" &&
+      typeof item.quantity === "string" &&
+      ["", "sqft", "feet", "meter"].includes(item.unit) &&
+      typeof item.rate === "string" &&
+      typeof item.days === "string"
+    )
+  );
+};
+
+const readDraft = (): InvoiceDraft => {
+  try {
+    const stored = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!stored) return createEmptyDraft();
+
+    const parsed: unknown = JSON.parse(stored);
+    return isDraft(parsed) ? parsed : createEmptyDraft();
+  } catch (error) {
+    console.warn("Could not restore the invoice draft.", error);
+    return createEmptyDraft();
+  }
+};
+
+const readHistory = (): SavedInvoice[] => {
+  try {
+    const stored = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!stored) return [];
+
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return [];
+
+    return parsed.filter((invoice): invoice is SavedInvoice =>
+      isDraft(invoice) &&
+      typeof invoice.id === "string" &&
+      typeof invoice.updatedAt === "string"
+    ).slice(0, MAX_RECENT_INVOICES);
+  } catch (error) {
+    console.warn("Could not load recent invoices.", error);
+    return [];
+  }
+};
+
+const readActiveInvoiceId = (): string | null => {
+  try {
+    return localStorage.getItem(ACTIVE_INVOICE_STORAGE_KEY);
+  } catch (error) {
+    console.warn("Could not restore the invoice being edited.", error);
+    return null;
+  }
+};
+
 // API Configuration
 const API_ENDPOINT = "https://makvdn2awf.execute-api.us-east-1.amazonaws.com/default/invoice-generator";
 const API_KEY = ""; // Add your API key here if using API key authentication
 
 export const InvoiceForm = () => {
-  const [invoiceNumber, setInvoiceNumber] = useState("");
-  const [recipientName, setRecipientName] = useState("");
-  const [recipientAddress, setRecipientAddress] = useState("");
-  const [recipientGst, setRecipientGst] = useState("");
-  const [invoiceDate, setInvoiceDate] = useState("");
-  const [jobDescription, setJobDescription] = useState("");
-  const [items, setItems] = useState<LineItem[]>([
-    { id: "1", name: "", quantity: "", unit: "", rate: "", days: "1" }
-  ]);
+  const [initialDraft] = useState(readDraft);
+  const [invoiceNumber, setInvoiceNumber] = useState(initialDraft.invoiceNumber);
+  const [recipientName, setRecipientName] = useState(initialDraft.recipientName);
+  const [recipientAddress, setRecipientAddress] = useState(initialDraft.recipientAddress);
+  const [recipientGst, setRecipientGst] = useState(initialDraft.recipientGst);
+  const [invoiceDate, setInvoiceDate] = useState(initialDraft.invoiceDate);
+  const [jobDescription, setJobDescription] = useState(initialDraft.jobDescription);
+  const [items, setItems] = useState<LineItem[]>(initialDraft.items);
+  const [recentInvoices, setRecentInvoices] = useState<SavedInvoice[]>(readHistory);
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(readActiveInvoiceId);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const { toast } = useToast();
 
+  const currentDraft: InvoiceDraft = {
+    invoiceNumber,
+    recipientName,
+    recipientAddress,
+    recipientGst,
+    invoiceDate,
+    jobDescription,
+    items
+  };
+
+  useEffect(() => {
+    const draft: InvoiceDraft = {
+      invoiceNumber,
+      recipientName,
+      recipientAddress,
+      recipientGst,
+      invoiceDate,
+      jobDescription,
+      items
+    };
+
+    try {
+      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+      if (editingInvoiceId) {
+        localStorage.setItem(ACTIVE_INVOICE_STORAGE_KEY, editingInvoiceId);
+      } else {
+        localStorage.removeItem(ACTIVE_INVOICE_STORAGE_KEY);
+      }
+    } catch (error) {
+      console.error("Could not save the invoice draft.", error);
+    }
+  }, [
+    invoiceNumber,
+    recipientName,
+    recipientAddress,
+    recipientGst,
+    invoiceDate,
+    jobDescription,
+    items,
+    editingInvoiceId
+  ]);
+
   const addItem = () => {
-    setItems([
-      ...items,
-      { id: Date.now().toString(), name: "", quantity: "", unit: "", rate: "", days: "1" }
-    ]);
+    setItems([...items, createEmptyItem()]);
   };
 
   const removeItem = (id: string) => {
@@ -75,6 +227,53 @@ export const InvoiceForm = () => {
     const month = date.toLocaleString('en-US', { month: 'short' });
     const year = date.getFullYear();
     return `${day.toString().padStart(2, '0')}-${month}-${year}`;
+  };
+
+  const saveRecentInvoice = () => {
+    const id = editingInvoiceId || Date.now().toString();
+    const savedInvoice: SavedInvoice = {
+      id,
+      updatedAt: new Date().toISOString(),
+      ...currentDraft
+    };
+    const updatedInvoices = [
+      savedInvoice,
+      ...recentInvoices.filter((invoice) => invoice.id !== id)
+    ].slice(0, MAX_RECENT_INVOICES);
+
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(updatedInvoices));
+      setRecentInvoices(updatedInvoices);
+      return true;
+    } catch (error) {
+      console.error("Could not save this invoice for later editing.", error);
+      return false;
+    }
+  };
+
+  const editInvoice = (invoice: SavedInvoice) => {
+    setInvoiceNumber(invoice.invoiceNumber);
+    setRecipientName(invoice.recipientName);
+    setRecipientAddress(invoice.recipientAddress);
+    setRecipientGst(invoice.recipientGst);
+    setInvoiceDate(invoice.invoiceDate);
+    setJobDescription(invoice.jobDescription);
+    setItems(invoice.items);
+    setEditingInvoiceId(invoice.id);
+    setIsHistoryOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const startNewInvoice = () => {
+    setInvoiceNumber("");
+    setRecipientName("");
+    setRecipientAddress("");
+    setRecipientGst("");
+    setInvoiceDate("");
+    setJobDescription("");
+    setItems([createEmptyItem()]);
+    setEditingInvoiceId(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const generateInvoice = async () => {
@@ -195,9 +394,13 @@ export const InvoiceForm = () => {
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
 
+      const savedForEditing = saveRecentInvoice();
+      startNewInvoice();
       toast({
         title: "Success!",
-        description: `Invoice ${invoiceNumber} has been downloaded`,
+        description: savedForEditing
+          ? `Invoice ${invoiceNumber} has been downloaded and saved for editing on this device.`
+          : `Invoice ${invoiceNumber} has been downloaded, but browser storage is unavailable.`,
       });
 
     } catch (error) {
@@ -216,9 +419,30 @@ export const InvoiceForm = () => {
     <div className="min-h-screen bg-background pb-24">
       {/* Header */}
       <header className="sticky top-0 z-10 bg-background/80 backdrop-blur-lg border-b border-border px-4 py-4">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-bold text-foreground">New Invoice</h1>
-          {/* Preview button hidden as requested */}
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-foreground">
+              {editingInvoiceId ? "Edit Invoice" : "New Invoice"}
+            </h1>
+            {editingInvoiceId && (
+              <p className="text-sm text-muted-foreground">Make changes, then download again.</p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="h-12 px-3 text-base"
+              onClick={() => setIsHistoryOpen(true)}
+            >
+              <History className="h-5 w-5" />
+              History
+            </Button>
+            <Button type="button" variant="outline" className="h-12 px-3 text-base" onClick={startNewInvoice}>
+              <Plus className="h-5 w-5" />
+              New
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -318,67 +542,77 @@ export const InvoiceForm = () => {
                     Item {index + 1}
                   </span>
                   {items.length > 1 && (
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => removeItem(item.id)}
-                      className="text-destructive/70 hover:text-destructive transition-colors p-1"
+                      className="flex h-11 w-11 items-center justify-center rounded-full text-destructive transition-colors hover:bg-destructive/10"
+                      aria-label={`Remove item ${index + 1}`}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-5 h-5" />
                     </button>
                   )}
                 </div>
 
-                <Input 
+                <Input
+                  label="Item Name"
                   placeholder="Item name or description"
                   value={item.name}
                   onChange={(e) => updateItem(item.id, "name", e.target.value)}
                 />
 
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="space-y-1.5">
-                    <Input 
-                      type="number"
-                      placeholder="Quantity"
-                      value={item.quantity}
-                      onChange={(e) => updateItem(item.id, "quantity", e.target.value)}
-                    />
-                    <div className="flex gap-1">
-                      {[
-                        { value: "", label: "—" },
-                        { value: "sqft", label: "sqft" },
-                        { value: "feet", label: "ft" },
-                        { value: "meter", label: "m" },
-                      ].map((unit) => (
-                        <button
-                          key={unit.value}
-                          type="button"
-                          onClick={() => updateItem(item.id, "unit", unit.value)}
-                          className={`text-xs px-2 py-0.5 rounded-full transition-all ${
-                            item.unit === unit.value 
-                              ? "bg-primary text-primary-foreground" 
-                              : "text-muted-foreground hover:bg-secondary"
-                          }`}
-                        >
-                          {unit.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <Input 
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    label="Quantity"
                     type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={item.quantity}
+                    onChange={(e) => updateItem(item.id, "quantity", e.target.value)}
+                  />
+                  <Input
+                    label="Rate (₹)"
+                    type="number"
+                    min="0"
+                    step="any"
                     placeholder={item.unit ? `₹ / ${item.unit}` : "Rate (₹)"}
                     value={item.rate}
                     onChange={(e) => updateItem(item.id, "rate", e.target.value)}
                   />
-                  <div className="space-y-1.5">
-                    <Input 
-                      type="number"
-                      placeholder="Days"
-                      value={item.days}
-                      onChange={(e) => updateItem(item.id, "days", e.target.value)}
-                    />
-                    <span className="text-xs text-muted-foreground block text-center">
-                      {item.days === "1" ? "1 Day" : `${item.days || 1} Days`}
-                    </span>
+                  <Input
+                    label="Days"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="1"
+                    value={item.days}
+                    onChange={(e) => updateItem(item.id, "days", e.target.value)}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-muted-foreground">Unit</p>
+                  <div className="grid grid-cols-4 gap-2" role="group" aria-label={`Unit for item ${index + 1}`}>
+                    {[
+                      { value: "", label: "None" },
+                      { value: "sqft", label: "sqft" },
+                      { value: "feet", label: "feet" },
+                      { value: "meter", label: "meter" },
+                    ].map((unit) => (
+                      <button
+                        key={unit.value}
+                        type="button"
+                        onClick={() => updateItem(item.id, "unit", unit.value)}
+                        className={`min-h-11 rounded-xl border px-2 text-sm font-medium transition-all ${
+                          item.unit === unit.value
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-input bg-card text-muted-foreground hover:bg-secondary"
+                        }`}
+                        aria-pressed={item.unit === unit.value}
+                      >
+                        {unit.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -393,9 +627,10 @@ export const InvoiceForm = () => {
             ))}
           </div>
 
-          <button 
+          <button
+            type="button"
             onClick={addItem}
-            className="w-full py-3 border-2 border-dashed border-primary/30 rounded-2xl text-primary font-medium flex items-center justify-center gap-2 hover:bg-primary/5 transition-colors"
+            className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/30 py-3 text-base font-semibold text-primary transition-colors hover:bg-primary/5"
           >
             <Plus className="w-5 h-5" />
             Add Item
@@ -436,10 +671,57 @@ export const InvoiceForm = () => {
               Generating...
             </>
           ) : (
-            "Generate Invoice"
+            <>
+              {editingInvoiceId ? <Pencil className="w-5 h-5 mr-2" /> : <FileText className="w-5 h-5 mr-2" />}
+              {editingInvoiceId ? "Save & Download Updated Invoice" : "Generate Invoice"}
+            </>
           )}
         </Button>
       </div>
+
+      <Sheet open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
+        <SheetContent side="bottom" className="max-h-[85vh] overflow-y-auto rounded-t-3xl px-4 pb-8 pt-6">
+          <SheetHeader className="text-left">
+            <SheetTitle className="text-xl">Recent Invoices</SheetTitle>
+            <SheetDescription className="text-base">
+              {recentInvoices.length > 0
+                ? `Latest ${recentInvoices.length} saved on this device`
+                : "Generated invoices will appear here."}
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="mt-5 space-y-3">
+            {recentInvoices.map((invoice) => (
+              <div
+                key={invoice.id}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card p-4 shadow-soft"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-base font-semibold text-foreground">
+                    {invoice.invoiceNumber}
+                  </p>
+                  <p className="truncate text-sm text-muted-foreground">
+                    {invoice.recipientName}
+                  </p>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {invoice.invoiceDate}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-12 min-w-24 text-base"
+                  onClick={() => editInvoice(invoice)}
+                  aria-label={`Edit invoice ${invoice.invoiceNumber}`}
+                >
+                  <Pencil className="h-5 w-5" />
+                  Edit
+                </Button>
+              </div>
+            ))}
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 };
