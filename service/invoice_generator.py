@@ -14,7 +14,7 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from typing import List, Dict, Optional, Union
 import io
-from config import COMPANY_CONFIG, DEFAULT_CUSTOMER_GSTIN, DEFAULT_CGST_RATE, DEFAULT_SGST_RATE
+from config import COMPANY_CONFIG, DEFAULT_CGST_RATE, DEFAULT_SGST_RATE
 
 
 # ============================================================================
@@ -25,7 +25,7 @@ SECTION_SPACING = 8  # Spacing between sections in points
 MAX_ITEMS_ROWS = 12  # Maximum item rows to fit on one page (plus 1 header)
 
 # Column widths for items table (total should equal page width minus margins)
-ITEMS_TABLE_WIDTHS = [0.40, 2.50, 0.70, 0.45, 0.60, 0.45, 1.10]  # in inches
+ITEMS_TABLE_WIDTHS = [0.40, 2.60, 0.70, 0.45, 0.60, 0.45, 1.10]  # in inches
 
 # Column widths for other tables
 INVOICE_INFO_WIDTHS = [3.15, 3.15]  # in inches
@@ -201,12 +201,12 @@ class InvoiceGenerator:
         - TableCell: Standard table cell text
         - TableCellSmall: Smaller table cell text for items table
         """
-        # Company name style (18pt, bold, centered)
+        # Company name style (18pt, bold, centered, red color)
         self.styles.add(ParagraphStyle(
             name='CompanyName',
             parent=self.styles['Heading1'],
             fontSize=FONT_SIZE_COMPANY,
-            textColor=colors.black,
+            textColor=colors.red,
             alignment=TA_CENTER,
             spaceAfter=4,
             spaceBefore=0,
@@ -227,11 +227,12 @@ class InvoiceGenerator:
             leading=16
         ))
         
-        # Company details style (10pt, centered)
+        # Company details style (10pt, centered, dark blue color)
         self.styles.add(ParagraphStyle(
             name='CompanyDetails',
             parent=self.styles['Normal'],
             fontSize=FONT_SIZE_NORMAL,
+            textColor=colors.HexColor('#00008B'),
             alignment=TA_CENTER,
             spaceAfter=PADDING_MINIMAL,
             leading=12
@@ -383,7 +384,8 @@ class InvoiceGenerator:
         """
         # Parse customer details from 'to' field (including GST if present)
         customer_name, customer_address, customer_gstin = self._parse_customer_info(
-            invoice_data.get('to', '')
+            invoice_data.get('to', ''),
+            invoice_data.get('customer_gstin', '')
         )
         
         # Transform items to internal format
@@ -431,7 +433,7 @@ class InvoiceGenerator:
             }
         }
     
-    def _parse_customer_info(self, to_field: str) -> tuple:
+    def _parse_customer_info(self, to_field: str, customer_gstin: str = '') -> tuple:
         """
         Parse customer name, address, and GST number from 'to' field.
         
@@ -448,29 +450,24 @@ class InvoiceGenerator:
         """
         import re
         
-        # Extract GST number if present
+        # Keep the dedicated GST field authoritative, while supporting older payloads.
         gst_pattern = r'GST\s*(?:NO|No|NUMBER|Number|IN|in)?[\s:]+([A-Z0-9]{15})'
-        gst_match = re.search(gst_pattern, to_field, re.IGNORECASE)
-        
-        customer_gstin = DEFAULT_CUSTOMER_GSTIN
-        cleaned_to_field = to_field
-        
-        if gst_match:
-            customer_gstin = gst_match.group(1)
-            # Remove the GST line from the to_field
-            cleaned_to_field = re.sub(r'GST\s*(?:NO|No|NUMBER|Number|IN|in)?[\s:]+[A-Z0-9]{15}', '', to_field, flags=re.IGNORECASE)
-        
-        # Clean up the field - remove extra whitespace and newlines
-        cleaned_to_field = re.sub(r'\s+', ' ', cleaned_to_field).strip()
-        
-        # Split into name and address
-        # First line is name, rest is address
-        lines = [line.strip() for line in to_field.split('\n') if line.strip() and not re.search(r'GST\s*(?:NO|No|NUMBER|Number|IN|in)?[\s:]+[A-Z0-9]{15}', line, re.IGNORECASE)]
+        parsed_gstin = customer_gstin.strip().upper()
+        if not parsed_gstin:
+            gst_match = re.search(gst_pattern, to_field, re.IGNORECASE)
+            parsed_gstin = gst_match.group(1).upper() if gst_match else ''
+
+        cleaned_to_field = re.sub(gst_pattern, '', to_field, flags=re.IGNORECASE)
+        lines = [
+            re.sub(r'\s+', ' ', line).strip()
+            for line in cleaned_to_field.split('\n')
+            if re.sub(r'\s+', ' ', line).strip()
+        ]
         
         customer_name = lines[0] if lines else ''
         customer_address = '\n'.join(lines[1:]) if len(lines) > 1 else ''
         
-        return customer_name, customer_address, customer_gstin
+        return customer_name, customer_address, parsed_gstin
     
     def _transform_items(self, items: List[Dict]) -> List[Dict]:
         """
@@ -603,7 +600,13 @@ class InvoiceGenerator:
         event_name = data.get('event_name', '')
         
         # Format recipient details without internal lines
-        recipient_text = f"<b>Details of Recipient:</b>\nName: {customer['name']}\nAddress: {customer['address']}\nGST No: {customer['gstin']}"
+        recipient_text = (
+            f"<b>Details of Recipient:</b>\n"
+            f"Name: {customer['name']}\n"
+            f"Address: {customer['address']}"
+        )
+        if customer['gstin']:
+            recipient_text += f"\nGST No: {customer['gstin']}"
         recipient_para = Paragraph(recipient_text.replace('\n', '<br/>'), self.styles['TableCell'])
         
         # Format job description without internal lines

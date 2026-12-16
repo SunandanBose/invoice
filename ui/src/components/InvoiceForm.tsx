@@ -321,7 +321,6 @@ export const InvoiceForm = () => {
       const recipientParts = [];
       if (recipientName) recipientParts.push(recipientName);
       if (recipientAddress) recipientParts.push(recipientAddress);
-      if (recipientGst) recipientParts.push(`GST NO: ${recipientGst}`);
       const recipient = recipientParts.join('\n');
 
       // Prepare invoice data
@@ -329,6 +328,7 @@ export const InvoiceForm = () => {
         invoice_no: invoiceNumber,
         invoice_date: formatDate(invoiceDate),
         to: recipient,
+        customer_gstin: recipientGst.trim(),
         job_description: jobDescription || "",
         items: items.map(item => ({
           name: item.name,
